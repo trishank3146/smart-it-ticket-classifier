@@ -114,6 +114,10 @@ See `backend/schema.sql`.
 | GET | `/api/metrics` | admin |
 | GET | `/api/health` | public |
 
+## Training data
+
+The model is trained on 1,181 sample tickets created by `backend/generate_dataset.py` from phrase templates, with noise words mixed in. The 95% accuracy is measured on 237 of those tickets that were kept out of training. Accuracy on real company tickets has not been measured.
+
 ## Agent evaluation
 
 ```bash
