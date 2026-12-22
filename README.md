@@ -116,7 +116,7 @@ See `backend/schema.sql`.
 
 ## Training data
 
-The model is trained on 1,181 sample tickets created by `backend/generate_dataset.py` from phrase templates, with noise words mixed in. The 95% accuracy is measured on 237 of those tickets that were kept out of training. Accuracy on real company tickets has not been measured.
+`backend/generate_dataset.py` creates 1,200 sample tickets from phrase templates, with noise words mixed in. After duplicates are removed, 944 are used for training and 237 for testing. The 95% accuracy is measured on those 237 test tickets. Accuracy on real company tickets has not been measured.
 
 ## Agent evaluation
 
