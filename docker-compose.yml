@@ -1,4 +1,5 @@
-# Runs the whole application with one command:
+# Runs the whole application with one command.
+# First create a .env file in this folder with JWT_SECRET, ADMIN_PASSWORD and MYSQL_ROOT_PASSWORD, then:
 #   docker compose up --build
 # Then open http://localhost:3000
 services:
@@ -24,6 +25,15 @@ services:
       DB_USER: root
       DB_PASSWORD: ${MYSQL_ROOT_PASSWORD:-change_me}
       DB_NAME: ticket_classifier
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET (32+ random characters) in a .env file next to this one}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@example.com}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in the .env file}
+      # AI agent: leave unset to use the offline mock LLM
+      LLM_PROVIDER: ${LLM_PROVIDER:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+      LLM_MODEL: ${LLM_MODEL:-}
     depends_on:
       mysql:
         condition: service_healthy     # wait until MySQL is ready

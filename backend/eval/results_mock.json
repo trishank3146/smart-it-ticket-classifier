@@ -1,0 +1,14 @@
+{
+  "provider": "mock",
+  "model": "mock-llm",
+  "cases": 40,
+  "valid_output_rate": 1.0,
+  "fallback_rate": 0.0,
+  "required_tools_rate": 1.0,
+  "category_accuracy": 1.0,
+  "kb_top_hit_rate": 0.925,
+  "avg_tool_calls": 3,
+  "avg_latency_ms": 2.0,
+  "p95_latency_ms": 2,
+  "failures": []
+}

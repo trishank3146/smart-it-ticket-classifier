@@ -1,169 +1,211 @@
-# Smart IT Support Ticket Classifier
+# Smart IT Support Ticket Classifier with AI Triage Agent
 
 ![CI](https://github.com/trishank3146/smart-it-ticket-classifier/actions/workflows/ci.yml/badge.svg)
 
-A full stack web application that automatically **classifies IT support tickets into eight categories**, assigns a **priority and SLA deadline**, and **routes each ticket to the right support team**. A React dashboard lets support agents manage tickets, track overdue work, view an audit history and see category-based reports.
+A full stack enterprise helpdesk application. Tickets are **classified into eight categories by an ML model**, given a **priority and SLA deadline**, and **routed to the right team**. An **LLM-powered AI triage agent** uses prompting, tool use and retrieval to draft a summary, a reply and next steps, and **a human support agent approves or rejects every suggestion** before anything changes. Users log in with **role-based access** (requester, agent, admin).
 
-**Tech stack:** React.js · Python · Flask (REST API) · MySQL · scikit-learn · Docker · GitHub Actions
+**Tech stack:** Python · Flask (REST API) · React.js · MySQL · scikit-learn · LLM APIs (Anthropic, OpenAI-compatible) · JWT · Docker · GitHub Actions
 
-![Dashboard](docs/dashboard.png)
+![Support agent view with the AI triage assistant](docs/dashboard.png)
 
 ## Features
 
-**Machine learning**
-- **8-category classification:** a TF-IDF + Logistic Regression model reads the ticket text and predicts Hardware, Software, Network, Access, Email, Printer, Security or Database (**~95% test accuracy**).
-- **Live prediction:** while a user types, the form shows the predicted category, priority, confidence and team.
-- **Human-in-the-loop learning:** agents can correct a wrong category. One click on **Retrain** adds all corrected tickets to the training data, so the model learns from its mistakes.
+**AI triage agent (human-in-the-loop)**
+- An agent loop with **tool use (function calling)**. The LLM decides which tools to call:
+  - `classify_ticket` (the ML model)
+  - `search_knowledge_base` (runbook retrieval)
+  - `find_similar_tickets`
+  - `get_ticket_history`
+
+  It then returns a JSON suggestion: summary, category, priority, reply to the user, next steps and the runbooks it used.
+- **Retrieval-augmented generation (RAG):** answers are grounded in 8 IT runbooks (`backend/knowledge_base/`) and past tickets, found with TF-IDF + cosine similarity, not in the model's general knowledge.
+- **Structured prompting:** the system prompt defines the role and rules (cite only retrieved runbooks, never ask for passwords, security is at least High) plus a strict JSON output format.
+- **Guardrails:** the answer is validated. Invalid category or priority, made-up knowledge base references, or skipping the required tools are all rejected.
+- **Graceful failure:** if the LLM is down, times out, loops or answers badly, a safe rule-based fallback suggestion is used instead, and the reason is recorded.
+- **Least privilege for the agent:** tools are scoped to the ticket being triaged, and the agent can't change anything itself.
+- **Human approval:** suggestions are stored as *pending*. An agent can approve them (optionally editing the reply and choosing which changes to apply) or reject them with a note. Every step is written to the audit trail.
+- **Evaluation:**
+  - `eval_agent.py` runs the agent on a labelled set of 40 tickets and measures valid-output rate, fallback rate, required-tool compliance, category accuracy, knowledge-base hit rate and latency.
+  - The dashboard also tracks the live **approval rate** of AI suggestions.
+- **Providers:** Anthropic (Claude), any OpenAI-compatible API (OpenAI, Groq, or a free local model with **Ollama**), or a built-in **mock LLM** that works offline, which the tests use.
+
+**Security: authentication and authorization**
+- **JWT authentication:** tokens are signed with HS256 and expire. Passwords are stored only as salted PBKDF2 hashes.
+- **Role-based access control:**
+
+  | Role | Can do |
+  |---|---|
+  | requester | raise tickets, see **only their own** tickets and history |
+  | agent | all tickets, update them, run the AI agent, approve or reject suggestions, reports |
+  | admin | everything, plus delete tickets, retrain the model, manage roles, view metrics |
+
+- **Least privilege:**
+  - Self-registration always creates a requester.
+  - Role changes take effect immediately.
+  - Another user's ticket returns 404, not 403, so ticket ids can't be probed.
+  - Login errors don't reveal which emails exist.
+- **Input validation:** required fields, lengths, email format and allowed values are checked on the server, and every query uses parameterised SQL, which prevents SQL injection.
+- **Secrets:** production refuses to start without a strong `JWT_SECRET`, and nothing secret is committed (`.env` is git-ignored).
+
+**Observability**
+- **Structured JSON logs:** one line per request with request id, route, status, duration and user, plus agent runs (tools used, model, latency, fallback reason).
+- **`X-Request-ID` header:** every response carries one, so an error report can be matched to its log line.
+- **Metrics:** `/api/metrics` (admin) reports request counts by route and status, average and p95 latency, and business events such as tickets created, agent runs, fallbacks, approvals and login failures. Add `?format=prometheus` for Grafana.
+- **Clean errors:** unexpected errors return a clean JSON 500 with the request id. Internal details are never leaked.
 
 **Ticket workflow**
-- **Automatic priority:** keyword rules set Critical / High / Medium / Low (for example, "outage" or "production" → Critical). Security tickets are never below High.
-- **Automatic routing:** each category goes to its owning team (Security → Security Operations Centre, and so on).
-- **SLA tracking:** every ticket gets a deadline from its priority (Critical 4h, High 8h, Medium 24h, Low 72h). Overdue tickets are highlighted and can be filtered. Changing the priority moves the deadline.
-- **Audit trail:** every change (status, priority, category correction) is recorded in a `ticket_history` table and shown as a timeline.
-- **Manage tickets:** search, filter by category, priority, status or overdue; update status; delete. Open work is sorted by priority and nearest deadline.
+- **ML classification:** TF-IDF + Logistic Regression, **95% test accuracy**, with live prediction while typing.
+- **Priority and SLA:** keyword priority rules set an SLA deadline from the priority (Critical 4h, High 8h, Medium 24h, Low 72h). Overdue tickets are flagged, and the dashboard shows SLA compliance %.
+- **Audit trail:** a `ticket_history` table (foreign key, cascade delete) records **who** changed **what** and **when**.
+- **Search and filters:** by category, priority, status and overdue, with category reports.
+- **Retraining:** agents' manual corrections can be used to retrain the model (admin).
 
-**Reports**
-- Tickets, open tickets, urgent tickets, overdue tickets and average model confidence **per category** (SQL `GROUP BY` with conditional `SUM(CASE ...)`).
-- Totals by status and priority, overdue count, and **SLA compliance %** (resolved tickets closed before their deadline).
+**Accessibility (WCAG 2.1 AA basics)**
+- **Structure:** semantic landmarks, a skip link, and headings in order.
+- **Labels:** every input has a label, including visually hidden labels on filters and `aria-label` on each table control.
+- **Screen readers:** errors and status messages are announced through ARIA live regions (`role="alert"` / `role="status"`).
+- **Keyboard:** everything works by keyboard, with visible focus styles. Expandable rows use `aria-expanded`.
+- **Colour:** all text colours meet the **4.5:1** contrast ratio (checked with a script), and colour is never the only signal (for example, overdue also shows the word "Overdue").
 
 ## Architecture
 
 ```
-React dashboard (Vite / nginx)
-        │  fetch /api/...
+React.js (login, role-aware dashboard, AI approval panel)
+        │  fetch /api/...  with  Authorization: Bearer <JWT>
         ▼
-Flask REST API ──► classifier.py ──► trained model (scikit-learn, joblib)
-        │
-        ▼
-MySQL: tickets  1 ──── *  ticket_history   (foreign key, ON DELETE CASCADE)
+Flask REST API ── auth.py (JWT + roles) ── observability.py (logs, metrics)
+   │        │
+   │        └── agent.py ── llm.py ──► Anthropic / OpenAI-compatible / mock LLM
+   │                  │
+   │                  └── tools: classifier.py (ML) · retrieval.py (knowledge base + similar tickets) · history
+   ▼
+MySQL: users · tickets · ticket_history · ai_suggestions
 ```
 
 ## Database design
 
-| Table | Purpose | Key columns |
-|---|---|---|
-| `tickets` | One row per ticket | `category`, `confidence`, `priority` (ENUM), `status` (ENUM), `assigned_team`, `due_at`, `resolved_at`, `manually_corrected` |
-| `ticket_history` | Audit trail of changes | `ticket_id` (FK → tickets.id, cascade delete), `action`, `old_value`, `new_value`, `changed_at` |
+| Table | Purpose |
+|---|---|
+| `users` | name, unique email, password hash, role (ENUM) |
+| `tickets` | ticket text, ML category and confidence, priority, status, team, `due_at` (SLA), `resolved_at` |
+| `ticket_history` | audit trail: action, old and new value, `changed_by`, time (FK → tickets, cascade delete) |
+| `ai_suggestions` | agent output, tool trace, source (LLM or fallback), model, status (pending, approved, rejected), reviewer, final reply (FK → tickets) |
 
-Indexes on `category`, `status`, `priority` and `due_at` support the dashboard filters. All queries use parameterised placeholders, which prevents SQL injection. See `backend/schema.sql`.
+See `backend/schema.sql`.
 
 ## REST API
 
-| Method | Endpoint | Description |
+| Method | Endpoint | Access |
 |---|---|---|
-| GET | `/api/health` | Health check |
-| POST | `/api/classify` | Classify text without saving `{ "text": "..." }` |
-| POST | `/api/tickets` | Create a ticket `{ title, description, requester_email }` → 201 |
-| GET | `/api/tickets` | List tickets. Filters: `category`, `status`, `priority`, `search`, `overdue=true` |
-| GET | `/api/tickets/<id>` | Get one ticket |
-| GET | `/api/tickets/<id>/history` | Audit trail for a ticket (SQL JOIN) |
-| PATCH | `/api/tickets/<id>` | Update `status`, `priority` or `category` (manual correction) |
-| DELETE | `/api/tickets/<id>` | Delete a ticket and its history → 204 |
-| GET | `/api/reports/categories` | Per-category totals, open, urgent, overdue, avg confidence |
-| GET | `/api/reports/summary` | Totals by status and priority, overdue, SLA compliance % |
-| GET | `/api/model/metrics` | Model accuracy, dataset sizes, corrections used |
-| POST | `/api/model/retrain` | Retrain the model including agents' corrections |
+| POST | `/api/auth/register` · `/api/auth/login` | public |
+| GET | `/api/auth/me` | logged in |
+| POST | `/api/classify` | logged in |
+| POST / GET | `/api/tickets` | logged in (requesters see only their own) |
+| GET | `/api/tickets/<id>` · `/api/tickets/<id>/history` | logged in (requesters: own only) |
+| PATCH | `/api/tickets/<id>` | agent, admin |
+| DELETE | `/api/tickets/<id>` | admin |
+| POST | `/api/tickets/<id>/ai-triage` | agent, admin |
+| GET | `/api/tickets/<id>/ai-suggestions` | agent, admin |
+| POST | `/api/ai-suggestions/<id>/approve` · `/reject` | agent, admin |
+| GET | `/api/reports/categories` · `/api/reports/summary` | agent, admin |
+| GET | `/api/model/metrics` | logged in |
+| POST | `/api/model/retrain` | admin |
+| GET / PATCH | `/api/users` · `/api/users/<id>` | admin |
+| GET | `/api/metrics` | admin |
+| GET | `/api/health` | public |
 
-Example:
+## Agent evaluation
 
 ```bash
-curl -X POST http://localhost:5000/api/classify \
-  -H "Content-Type: application/json" \
-  -d '{"text": "VPN keeps disconnecting every few minutes"}'
+cd backend
+python eval_agent.py                                   # mock LLM (offline)
+LLM_PROVIDER=anthropic ANTHROPIC_API_KEY=... python eval_agent.py
+LLM_PROVIDER=openai OPENAI_BASE_URL=http://localhost:11434/v1 LLM_MODEL=llama3.1 python eval_agent.py   # free, local
 ```
 
-```json
-{
-  "category": "Network",
-  "confidence": 0.92,
-  "priority": "Medium",
-  "assigned_team": "Network Operations",
-  "alternatives": [ ... top 3 categories with confidence ... ]
-}
-```
+The mock LLM baseline (`backend/eval/results_mock.json`, 40 labelled tickets) gives:
+- 100% valid outputs
+- 100% required-tool compliance
+- 92.5% knowledge-base top-hit rate
 
-## Machine learning model
-
-- **Dataset:** 1,200 labelled tickets (150 per category) built by `generate_dataset.py` from realistic helpdesk phrasings. About 6% of labels are deliberately wrong, to mimic real helpdesk data where agents file tickets in the wrong queue.
-- **Features:** TF-IDF on single words and 2-word phrases (for example "password reset"), English stop words removed.
-- **Model:** multinomial Logistic Regression. It's fast, works well on short text, and gives probabilities, which are used as the confidence score.
-- **Evaluation:** stratified 80/20 train/test split. Test accuracy **94.9%**. Per-category precision, recall and the confusion matrix are in `backend/model/metrics.json`.
-- **Retraining:** corrected tickets are added to the training set only, so test accuracy stays comparable between versions.
+The mock follows a fixed script, so this baseline checks the agent loop, tools, retrieval and guardrails. Run the same command with a real model to measure that model.
 
 ## Project structure
 
 ```
 smart-it-ticket-classifier/
 ├── backend/
-│   ├── app.py                 # Flask REST API (tickets, SLA, history, reports, retraining)
-│   ├── classifier.py          # prediction, priority rules, SLA hours, team routing
-│   ├── db.py                  # MySQL / SQLite database layer
-│   ├── train_model.py         # trains and evaluates the model
-│   ├── generate_dataset.py    # builds the labelled ticket dataset
-│   ├── wsgi.py                # production entry point (gunicorn)
-│   ├── schema.sql             # MySQL tables, foreign key, indexes
-│   ├── data/tickets_dataset.csv
-│   ├── model/metrics.json
-│   ├── tests/test_api.py      # 28 pytest tests
-│   ├── Dockerfile
-│   ├── requirements.txt
-│   └── .env.example
-├── frontend/
-│   ├── src/App.jsx, api.js, App.css
-│   ├── src/components/        # TicketForm, TicketList, TicketDetails, CategoryReport, StatCards
-│   ├── Dockerfile, nginx.conf
-│   └── vite.config.js
-├── docker-compose.yml         # MySQL + API + React with one command
-├── .github/workflows/ci.yml   # runs tests and the React build on every push
-└── docs/dashboard.png
+│   ├── app.py               # Flask REST API and role checks on every endpoint
+│   ├── auth.py              # JWT login, password hashing, @require_auth(roles)
+│   ├── agent.py             # AI triage agent: prompt, tools, loop, guardrails, fallback
+│   ├── llm.py               # LLM clients: Anthropic, OpenAI-compatible, mock
+│   ├── retrieval.py         # RAG: knowledge base + similar-ticket search
+│   ├── knowledge_base/      # 8 IT runbooks used by the agent
+│   ├── eval_agent.py        # agent evaluation harness
+│   ├── observability.py     # JSON logging, request ids, metrics, error handling
+│   ├── classifier.py        # ML prediction, priority rules, SLA, routing
+│   ├── train_model.py, generate_dataset.py
+│   ├── db.py, schema.sql, timeutil.py, wsgi.py, seed_demo.py
+│   ├── tests/               # 73 pytest tests (API, auth, roles, agent, LLM clients, metrics)
+│   └── Dockerfile, requirements.txt, .env.example
+├── frontend/src/
+│   ├── App.jsx, api.js, App.css
+│   └── components/          # LoginPage, TicketForm, TicketList, TicketDetails,
+│                            # AiTriagePanel, UsersPanel, CategoryReport, StatCards
+├── docker-compose.yml
+├── .github/workflows/ci.yml
+└── docs/
 ```
 
-## Run with Docker (easiest)
+## Run with Docker
 
-```bash
-docker compose up --build
+Create a `.env` file next to `docker-compose.yml`:
+
+```
+MYSQL_ROOT_PASSWORD=choose_a_password
+JWT_SECRET=a_random_string_of_at_least_32_characters
+ADMIN_EMAIL=you@example.com
+ADMIN_PASSWORD=choose_an_admin_password
+# optional, for a real LLM:
+# ANTHROPIC_API_KEY=...
 ```
 
-Open **http://localhost:3000**. MySQL tables are created automatically from `schema.sql`.
+Then run `docker compose up --build`, open **http://localhost:3000** and log in as the admin.
 
-## Run locally without Docker
-
-**Requirements:** Python 3.10+, Node.js 18+, MySQL 8.
+## Run locally
 
 ```bash
-# 1. Database
 mysql -u root -p < backend/schema.sql
 
-# 2. Backend
 cd backend
-python3 -m venv venv
-source venv/bin/activate          # Windows: venv\Scripts\activate
+python3 -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env              # put your MySQL password in .env
-python train_model.py             # trains the model (about 2 seconds)
-python app.py                     # API on http://localhost:5000
+cp .env.example .env        # fill in DB password, JWT_SECRET, admin login, optional LLM key
+python train_model.py
+python seed_demo.py         # optional demo users (password Demo@12345) and tickets
+python app.py               # http://localhost:5000
 
-# 3. Frontend (new terminal)
-cd frontend
-npm install
-npm run dev                       # open http://localhost:5173
+cd ../frontend && npm install && npm run dev    # http://localhost:5173
 ```
+
+Demo logins after `seed_demo.py`, for local use only: `admin@demo.local`, `agent@demo.local`, `asha@demo.local` (requester).
 
 ## Tests
 
 ```bash
-cd backend
-python -m pytest -v               # 28 tests, in-memory SQLite, no MySQL needed
+cd backend && python -m pytest -v
 ```
 
-The tests cover the classifier, priority rules, every API endpoint, input validation, SLA deadlines, overdue detection, SLA compliance, the audit trail, cascade delete and retraining. GitHub Actions runs them on every push.
+**73 tests**, all running offline (in-memory SQLite, mock LLM). They cover:
+- tickets, SLA, history and reports
+- registration, login, expired and forged tokens, and every role restriction
+- the agent loop, tool use, retrieval, guardrails, fallback, step limit and unknown tools
+- approve and reject flows
+- the Anthropic and OpenAI request formats, using simulated HTTP responses
+- metrics, request ids and clean 500 errors
+- the evaluation harness
 
-## Possible improvements
-
-- Login with roles (requester, agent, admin) using JWT.
-- Email notifications when a ticket is assigned or about to breach its SLA.
-- Train on real historical tickets; try a transformer model (DistilBERT) for longer text.
-- Deploy to AWS (EC2 or ECS) through a CI/CD pipeline.
+GitHub Actions runs them on every push, together with the React build.
 
 ## Author
 

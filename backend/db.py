@@ -10,10 +10,19 @@ Connection settings are read from environment variables (see .env.example).
 
 import os
 import sqlite3
+import threading
 
 DB_ENGINE = os.getenv("DB_ENGINE", "mysql")
 
 SQLITE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    email TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'requester',
+    created_at TIMESTAMP NOT NULL
+);
 CREATE TABLE IF NOT EXISTS tickets (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     title TEXT NOT NULL,
@@ -36,11 +45,33 @@ CREATE TABLE IF NOT EXISTS ticket_history (
     action TEXT NOT NULL,
     old_value TEXT,
     new_value TEXT,
+    changed_by TEXT,
     changed_at TIMESTAMP NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ai_suggestions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticket_id INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+    status TEXT NOT NULL DEFAULT 'pending',
+    summary TEXT NOT NULL,
+    category TEXT NOT NULL,
+    priority TEXT NOT NULL,
+    suggested_reply TEXT NOT NULL,
+    next_steps TEXT NOT NULL,
+    kb_references TEXT NOT NULL,
+    tool_trace TEXT NOT NULL,
+    source TEXT NOT NULL,
+    model TEXT NOT NULL,
+    requested_by TEXT NOT NULL,
+    created_at TIMESTAMP NOT NULL,
+    reviewed_by TEXT,
+    reviewed_at TIMESTAMP,
+    review_note TEXT,
+    final_reply TEXT
 );
 """
 
 _sqlite_conn = None
+_sqlite_lock = threading.RLock()   # one shared SQLite connection: serialise access across threads
 
 
 def get_connection():
@@ -73,6 +104,13 @@ def _rows_to_dicts(cursor, rows):
 
 
 def query_all(query: str, params=()):
+    if DB_ENGINE == "sqlite":
+        with _sqlite_lock:
+            return _query_all(query, params)
+    return _query_all(query, params)
+
+
+def _query_all(query: str, params=()):
     conn = get_connection()
     cursor = conn.cursor()
     try:
@@ -91,6 +129,13 @@ def query_one(query: str, params=()):
 
 def execute(query: str, params=()) -> int:
     """Run INSERT/UPDATE/DELETE and return the new row id (for inserts)."""
+    if DB_ENGINE == "sqlite":
+        with _sqlite_lock:
+            return _execute(query, params)
+    return _execute(query, params)
+
+
+def _execute(query: str, params=()) -> int:
     conn = get_connection()
     cursor = conn.cursor()
     try:
